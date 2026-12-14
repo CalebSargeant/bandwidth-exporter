@@ -1,144 +1,177 @@
+# Chargate/KICS suppression (reviewed false positive, not a vulnerability):
+#   baee238e... Passwords And Secrets - Generic Token misfires on the required
+#   `id-token: write` GitHub OIDC permission key below — no secret is present.
+# kics-scan disable=baee238e-1921-4801-9c3f-79ae1d7b2cbc
 name: Release
 
-# Push a tag vX.Y.Z (matching pyproject, the package and the chart) to publish:
-# - a multi-arch image to ghcr.io/<owner>/bandwidth-exporter, signed with cosign (keyless);
-# - the chart to oci://ghcr.io/<owner>/charts/bandwidth-exporter;
-# - a GitHub release listing both digests, which is what deployments should pin.
+# Diatreme release workflow (one image-aware template for the whole org).
+#
+# Detects a container build (docker-bake.hcl / Dockerfile):
+#   - pull_request: image repos run `mode: ci` -> BUILD + push a pr-<N> image to
+#     GHCR, so the build is verified BEFORE merge. Non-image repos no-op (the
+#     required `diatreme` check passes trivially).
+#   - push to the default branch: `mode: release` -> version + GitHub Release;
+#     image repos also promote the image.
+#
+# versioning-tool defaults to gitversion (language-agnostic). Per-repo overrides:
+#   - Python: versioning-tool: semantic-release-python (+ a pyproject config).
+#   - Node:   versioning-tool: semantic-release-npm.
+#   - Non-`main` default branch (e.g. master): set on.push.branches to match.
+#
+# All actions are SHA-pinned (Chargate's pre-commit hook enforces this); the
+# trailing `# vX.Y.Z` comment tracks the tag each pinned SHA corresponds to.
 
 on:
+  pull_request:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**', 'mkdocs.yml', 'LICENSE', '.gitignore']
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write     # version bump + tag on release
+  id-token: write     # OIDC for the Diatreme public-app token broker
+  packages: write     # push the PR/release container image to GHCR
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  versions:
+  diatreme:
+    # Same visibility-based routing as security.yml — see `template_vars` at the
+    # top of settings.yml.
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: check
-        name: The tag, the package and the chart agree
+      - id: detect
+        shell: bash
+        # image_name is set only when the repo builds a container image; Diatreme
+        # gates all image steps on image_name != '', so non-image repos no-op.
+        run: |
+          if [ -f docker-bake.hcl ] || [ -f Dockerfile ]; then
+            echo "image_name=${{ github.event.repository.name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image_name=" >> "$GITHUB_OUTPUT"
+          fi
+      # PR: verify the image builds (image repos only). No `image-scan` here.
+      #
+      # Diatreme can scan the pr-<N> candidate, but that scan only feeds
+      # `image-scan-gate` and reports to no sink by design. With the gate off
+      # across the org it would be a Trivy run per pull request with no consumer,
+      # so it stays off until we actually want to block on severity. The scan that
+      # matters is on the release step below, against the image that ships.
+      - if: github.event_name == 'pull_request' && steps.detect.outputs.image_name != ''
+        uses: magmamoose/diatreme@415b19df7d00e776bf2b08bfe72823df8a1c6f23 # v2.16.0
+        with:
+          mode: ci
+          image_name: ${{ steps.detect.outputs.image_name }}
+      # Default-branch push (or manual dispatch): version + release.
+      #
+      # v2.16.0 IS THE FLOOR. It is the first release with the helm extras that
+      # admin's `helm_chart_path` renders into this step (MagmaMoose/diatreme#194);
+      # an older Diatreme warns "Unexpected input" for each of them and publishes
+      # an unsigned, unlinted chart whose appVersion names an image tag nobody
+      # pushed.
+      # Three older fixes, each the difference between this working and looking
+      # like it works:
+      #   v2.13.0 (MagmaMoose/diatreme#177) — every image upload carries a
+      #     `repo:<name>` tag. An image project is named after the IMAGE, and a
+      #     repo may build several (dunmir -> dunmir-agent, -backend, -frontend),
+      #     so nothing downstream can map a project back to its repo. Without the
+      #     tag the DefectDojo sync gives dunmir FOUR products instead of one.
+      #   v2.12.0 (MagmaMoose/diatreme#174) — the image scan runs in `mode: release`
+      #     at all. Before it the scan was `mode: ci` only and the sinks were wired
+      #     to the pr-<N> scan, so these inputs were accepted and did NOTHING.
+      #   v2.12.1 (MagmaMoose/diatreme#176) — the BOM actually lands. Trivy emits
+      #     CycloneDX 1.7, Dependency-Track 4.14.2 accepts up to 1.6 and rejects the
+      #     rest with `HTTP 400 Unrecognized specVersion`. Every released image
+      #     failed this way while the DefectDojo half of the same scan imported
+      #     fine, leaving projects that exist and have never had a BOM.
+      #
+      # `image-scan` here scans the PROMOTED release tag and ships it: the
+      # assembled image's CycloneDX SBOM to Dependency-Track and its Trivy
+      # findings to DefectDojo. That is base-image packages plus whatever the
+      # Dockerfile added — Chargate covers declared source dependencies only, so
+      # without this a repo can sit in Dependency-Track looking covered while
+      # nothing has ever inventoried the thing it actually ships.
+      #
+      # ON THE RELEASE STEP, not the PR step. The sinks describe what is DEPLOYED.
+      # Reporting pr-<N> instead succeeds and looks correct, which is what makes it
+      # the wrong default: Dependency-Track accumulates one project version per
+      # pull request for ever, and the inventory ends up describing whichever PR
+      # ran last rather than what is actually running.
+      #
+      # `image-scan` is REQUIRED — it defaults to false, so setting the sink URLs
+      # alone does nothing. That is a second silent off-switch on top of the
+      # "active iff the URL is set" one that kept Dependency-Track empty org-wide
+      # for three months (#95); both have to be right or the job reports success
+      # and ships nothing.
+      #
+      # NOT set, deliberately: `dependency-track-project-name` and
+      # `-project-version`. Diatreme defaults the project to
+      # `<image path> (image)` — distinct from Chargate's bare repo path, which is
+      # what keeps the two SBOMs as two projects on one server — and the version to
+      # the release tag. Pinning a name here would collapse them and each tool
+      # would overwrite the other's inventory.
+      #
+      # DefectDojo gets the SAME product as Chargate with a different engagement
+      # (Diatreme's default, "Diatreme image scan"): one product per repo, one
+      # engagement per scan type, which is DefectDojo's own data model.
+      - id: release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: magmamoose/diatreme@415b19df7d00e776bf2b08bfe72823df8a1c6f23 # v2.16.0
+        with:
+          mode: release
+          versioning-tool: gitversion
+          environment: prod
+          environments: '["prod"]'
+          prerelease-identifiers: '{}'
+          image_name: ${{ steps.detect.outputs.image_name }}
+          image-scan: 'true'
+          # DEPENDENCYTRACK / DEFECTDOJO, one word — check any edit against
+          # `gh variable list --org MagmaMoose`. An undefined `vars.X` expands to
+          # the empty string and both tools read that as "this sink is off".
+          dependency-track-url: ${{ vars.MM_DEPENDENCYTRACK_URL }}
+          dependency-track-api-key: ${{ secrets.MM_DEPENDENCYTRACK_API_KEY }}
+          defectdojo-url: ${{ vars.MM_DEFECTDOJO_URL }}
+          defectdojo-api-key: ${{ secrets.MM_DEFECTDOJO_API_KEY }}
+          defectdojo-product-name: ${{ github.event.repository.name }}
+          defectdojo-product-type: 'Research and Development'
+      # Keep the floating major tag (v1, v2, ...) on the newest stable release, so
+      # `uses: owner/repo@v2` means something. Nothing moved it before: chargate's
+      # `v2` was set once and sat on v2.11.1 while the repo shipped v2.11.28, and
+      # Chargate's own pin hook faithfully wrote `# v2.11.1` beside every SHA it
+      # resolved from it. Diatreme moves its own major tag from a bespoke step in
+      # its own release.yaml, which is why it is in `skip_repos` above.
+      #
+      # Scoped by `hashFiles` to repos that publish an action, because only those
+      # are consumed by ref. Everything else keeps a clean tag list.
+      #
+      # Prereleases never move it: a floating major pointing at an rc would ship
+      # one to every consumer pinned on the major. Pushed with the checkout's
+      # GITHUB_TOKEN (`contents: write` above), which deliberately triggers no
+      # workflows — a retag must not start another release.
+      - name: Update floating major tag
+        if: >-
+          steps.release.outputs.released == 'true'
+          && !contains(steps.release.outputs.version, '-')
+          && hashFiles('action.yml', 'action.yaml') != ''
         env:
-          TAG: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
-          version="${TAG#v}"
-          project=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
-          package=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/bandwidth_exporter/__init__.py)
-          chart=$(yq '.version' charts/bandwidth-exporter/Chart.yaml)
-          app=$(yq '.appVersion' charts/bandwidth-exporter/Chart.yaml)
-          echo "tag=$version pyproject=$project package=$package chart=$chart appVersion=$app"
-          for found in "$project" "$package" "$chart" "$app"; do
-            [ "$found" = "$version" ] || { echo "version mismatch" >&2; exit 1; }
-          done
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-  image:
-    needs: versions
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-      id-token: write # keyless signing
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-      # Multi-arch: edge sites run small arm64 hosts.
-      - id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          target: runtime
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: REVISION=${{ github.sha }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          provenance: mode=max
-          sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Sign the image
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE: ghcr.io/${{ github.repository }}
-        run: |
-          image=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
-          cosign sign --yes "${image}@${DIGEST}"
-
-  chart:
-    needs: versions
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      digest: ${{ steps.push.outputs.digest }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - id: push
-        name: Package and push the chart
-        env:
-          OWNER: ${{ github.repository_owner }}
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          # OCI repository names must be lower case; the owner keeps its display casing.
-          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
-          helm package charts/bandwidth-exporter --destination "$RUNNER_TEMP"
-          echo "$TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
-          helm push "$RUNNER_TEMP"/bandwidth-exporter-*.tgz "oci://ghcr.io/${owner}/charts" 2>&1 \
-            | tee "$RUNNER_TEMP/push.log"
-          digest=$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/push.log")
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-  github-release:
-    needs: [versions, image, chart]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.versions.outputs.version }}
-          IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
-          CHART_DIGEST: ${{ needs.chart.outputs.digest }}
-          REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
-          image=$(echo "ghcr.io/$REPO" | tr '[:upper:]' '[:lower:]')
-          cat > notes.md <<EOF
-          Image: \`${image}:${VERSION}@${IMAGE_DIGEST}\`
-
-          Chart: \`oci://ghcr.io/${owner}/charts/bandwidth-exporter:${VERSION}@${CHART_DIGEST}\`
-          EOF
-          gh release create "$TAG" --repo "$REPO" --title "$TAG" --notes-file notes.md --generate-notes
+          # `tag` carries whatever prefix the repo uses (v1.2.3, pkg-v1.2.3), so
+          # recover it by stripping the version off the end rather than assuming `v`.
+          prefix="${RELEASE_TAG%"${RELEASE_VERSION}"}"
+          major_tag="${prefix}${RELEASE_VERSION%%.*}"
+          # Fetch just the tag Diatreme pushed: the checkout is shallow, and
+          # `--tags` on a shallow clone drags in far more than one ref needs.
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          target="$(git rev-list -n 1 "${RELEASE_TAG}")"
+          # Lightweight on purpose — no annotation, so no committer identity and
+          # nothing for a repo-level `tag.gpgSign` to try to sign.
+          git tag -f "${major_tag}" "${target}"
+          git push origin "refs/tags/${major_tag}" --force
+          echo "${major_tag} -> ${target} (${RELEASE_TAG})"
