@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bandwidth-exporter"
-version = "0.3.0"
+version = "0.3.1"
 description = "Prometheus exporter that runs scheduled north/south bandwidth tests and serves the cached results."
 readme = "README.md"
 license = "Apache-2.0"
@@ -37,9 +37,9 @@ dependencies = [
 bandwidth-exporter = "bandwidth_exporter.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/CalebSargeant/bandwidth-exporter"
-Source = "https://github.com/CalebSargeant/bandwidth-exporter"
-Issues = "https://github.com/CalebSargeant/bandwidth-exporter/issues"
+Homepage = "https://github.com/MagmaMoose/bandwidth-exporter"
+Source = "https://github.com/MagmaMoose/bandwidth-exporter"
+Issues = "https://github.com/MagmaMoose/bandwidth-exporter/issues"
 
 [dependency-groups]
 dev = [

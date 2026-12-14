@@ -9,7 +9,7 @@
 
 services:
   bandwidth-exporter:
-    image: ghcr.io/calebsargeant/bandwidth-exporter:0.1.0
+    image: ghcr.io/magmamoose/bandwidth-exporter:0.3.1
     restart: unless-stopped
     network_mode: host
     user: "10001"

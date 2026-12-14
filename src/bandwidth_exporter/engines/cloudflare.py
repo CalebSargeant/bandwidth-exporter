@@ -45,7 +45,7 @@ from .phases import PhaseController
 log = logging.getLogger(__name__)
 
 USER_AGENT = (
-    f"bandwidth-exporter/{__version__} (+https://github.com/CalebSargeant/bandwidth-exporter)"
+    f"bandwidth-exporter/{__version__} (+https://github.com/MagmaMoose/bandwidth-exporter)"
 )
 READ_BUFFER = 128 * 1024
 WRITE_SLICE = 256 * 1024

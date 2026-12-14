@@ -6,7 +6,7 @@
 
 variable "VERSION" { default = "dev" }
 variable "REGISTRY" { default = "ghcr.io" }
-variable "IMAGE_NAME" { default = "calebsargeant/bandwidth-exporter" }
+variable "IMAGE_NAME" { default = "magmamoose/bandwidth-exporter" }
 variable "PLATFORMS" { default = "linux/amd64,linux/arm64" }
 variable "REVISION" { default = "" }
 
