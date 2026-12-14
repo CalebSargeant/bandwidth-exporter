@@ -5,7 +5,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 image:
-  repository: ghcr.io/calebsargeant/bandwidth-exporter
+  repository: ghcr.io/magmamoose/bandwidth-exporter
   # Defaults to the chart's appVersion.
   tag: ""
   # sha256:... When set it pins the image and wins over the tag.

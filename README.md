@@ -26,7 +26,7 @@ licensing and data-publication reasons in the design.
 
 ## Quick start
 
-Helm (the chart is published to `oci://ghcr.io/calebsargeant/charts/bandwidth-exporter`):
+Helm (the chart is published to `oci://ghcr.io/magmamoose/charts/bandwidth-exporter`):
 
 ```yaml
 # values.yaml: north/south to Cloudflare, outside office hours
@@ -43,7 +43,7 @@ dashboard: {enabled: true}
 ```
 
 ```bash
-helm install bandwidth oci://ghcr.io/calebsargeant/charts/bandwidth-exporter -n monitoring -f values.yaml
+helm install bandwidth oci://ghcr.io/magmamoose/charts/bandwidth-exporter -n monitoring -f values.yaml
 ```
 
 East/west across a cluster: one pod per node, each testing three others and answering its peers.

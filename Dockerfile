@@ -48,7 +48,7 @@ FROM ${PYTHON_IMAGE} AS runtime
 ARG REVISION=""
 LABEL org.opencontainers.image.title="bandwidth-exporter" \
       org.opencontainers.image.description="Scheduled bandwidth tests with cached results for Prometheus" \
-      org.opencontainers.image.source="https://github.com/CalebSargeant/bandwidth-exporter" \
+      org.opencontainers.image.source="https://github.com/MagmaMoose/bandwidth-exporter" \
       org.opencontainers.image.licenses="Apache-2.0"
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
